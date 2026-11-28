@@ -633,7 +633,7 @@ function vistaDisplays() {
     </section>
     ${rol === "dueno" ? `<section class="panel"><h2>Stickers QR</h2>
       <div class="sub">${ult ? `Impresos: c001 a ${codigoTexto(ult)}` : "Todavía no creaste ninguna hoja."} · Cada QR mide 5 × 5 cm.</div>
-      <div class="acciones"><button class="btn sec" data-a="hoja-nueva" type="button">Crear e imprimir 50 nuevos</button>
+      <div class="acciones"><button class="btn" data-a="hoja-grafica" type="button">Hoja de 1 m² para la gráfica</button><button class="btn sec" data-a="hoja-nueva" type="button">Crear e imprimir 50 nuevos</button>
         ${ult ? `<button class="btn sec" data-a="reimprimir" type="button">Volver a imprimir…</button>` : ""}</div>
     </section>` : ""}`;
 }
@@ -940,6 +940,87 @@ function formReimprimir() {
   dlg.showModal();
 }
 
+/* ---------- Hoja de 1 m² para la gráfica: 240 stickers, PDF de impresión y PDF de corte ---------- */
+const GRAFICA = { lado: 1000, cols: 16, filas: 15, ancho: 60, alto: 64, corteAncho: 58, corteAlto: 62, radio: 3, qr: 50 };
+const POR_HOJA = GRAFICA.cols * GRAFICA.filas;
+function formHojaGrafica() {
+  const ult = db.config.ultimoCodigo || 0;
+  dlg.innerHTML = `<form id="fhg">
+    <h2>Hoja de 1 m² para la gráfica</h2>
+    <p class="gris">Se descargan 2 PDF de 100 × 100 cm con ${POR_HOJA} stickers (QR de 5 × 5 cm): uno para <b>imprimir</b> y otro con las <b>líneas de corte</b>. Mandale los dos a la gráfica.</p>
+    <label>Desde el número<input type="number" name="desde" min="1" value="${ult + 1}" required></label>
+    <p class="gris" id="hgRango"></p>
+    <div class="pie"><button class="btn sec" type="button" data-cerrar>Cancelar</button><button class="btn" type="submit">Descargar los PDF</button></div>
+  </form>`;
+  const f = $("fhg");
+  const rango = () => {
+    const d = parseInt(f.desde.value, 10) || 1, h = d + POR_HOJA - 1;
+    $("hgRango").innerHTML = `Del <b>${codigoTexto(d)}</b> al <b>${codigoTexto(h)}</b>.` +
+      (d <= ult ? ` <b>Ojo:</b> algunos de estos códigos ya los imprimiste (llegaste al ${codigoTexto(ult)}); van a quedar repetidos.` : "") +
+      (d > ult + 1 ? ` Se saltean del ${codigoTexto(ult + 1)} al ${codigoTexto(d - 1)}.` : "");
+  };
+  f.desde.addEventListener("input", rango); rango();
+  f.addEventListener("submit", async e => {
+    e.preventDefault();
+    const d = parseInt(f.desde.value, 10);
+    if (!(d >= 1)) { toast("Poné un número válido"); return; }
+    const h = d + POR_HOJA - 1, b = f.querySelector("[type=submit]");
+    b.disabled = true; b.textContent = "Generando… (puede tardar unos segundos)";
+    try {
+      await hojaGrafica(d, h);
+      if (h > ult) { db.config.ultimoCodigo = h; guardar(); }
+      cerrar(); pintar(); toast(`Listo: ${codigoTexto(d)} a ${codigoTexto(h)} descargados`);
+    } catch (e2) { console.error(e2); b.disabled = false; b.textContent = "Descargar los PDF"; toast("No se pudo generar. Revisá la conexión y probá de nuevo."); }
+  });
+  dlg.showModal();
+}
+let promesaPDF = null;
+function cargarPDF() {
+  if (window.jspdf) return Promise.resolve();
+  if (!promesaPDF) promesaPDF = new Promise((ok, mal) => {
+    const s = document.createElement("script");
+    s.src = "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js";
+    s.onload = ok; s.onerror = () => { promesaPDF = null; mal(new Error("sin conexión")); };
+    document.head.appendChild(s);
+  });
+  return promesaPDF;
+}
+async function hojaGrafica(desde, hasta) {
+  await Promise.all([cargarQR(), cargarPDF()]);
+  const G = GRAFICA, { jsPDF } = window.jspdf;
+  const margenX = (G.lado - G.cols * G.ancho) / 2, margenY = (G.lado - G.filas * G.alto) / 2;
+  const nuevo = () => new jsPDF({ unit: "mm", format: [G.lado, G.lado], orientation: "portrait", compress: true });
+  const imp = nuevo(), corte = nuevo();
+  const rotulo = `Carteg · stickers QR ${codigoTexto(desde)} a ${codigoTexto(hasta)} · hoja de 100 × 100 cm · QR de 5 × 5 cm`;
+  imp.setFont("helvetica", "normal"); imp.setFontSize(14); imp.setTextColor(120);
+  imp.text(rotulo + " · IMPRESIÓN", margenX, margenY - 6);
+  corte.setFont("helvetica", "normal"); corte.setFontSize(14); corte.setTextColor(120);
+  corte.text(rotulo + " · LÍNEAS DE CORTE (no se imprimen)", margenX, margenY - 6);
+  imp.setFillColor(0, 0, 0); imp.setTextColor(0);
+  corte.setDrawColor(0, 1, 0, 0); corte.setLineWidth(0.1);
+  for (let i = desde; i <= hasta; i++) {
+    const k = i - desde, col = k % G.cols, fila = Math.floor(k / G.cols);
+    const x = margenX + col * G.ancho, y = margenY + fila * G.alto;
+    const cx = x + (G.ancho - G.corteAncho) / 2, cy = y + (G.alto - G.corteAlto) / 2;
+    corte.roundedRect(cx, cy, G.corteAncho, G.corteAlto, G.radio, G.radio, "S");
+    const c = codigoTexto(i), m = matrizQR(`https://${DOMINIO}/r/${c}`);
+    const n = m.length, mod = G.qr / (n + 2), qx = x + (G.ancho - G.qr) / 2 + mod, qy = cy + 2 + mod;
+    m.forEach((filaQ, rr) => {   /* une los módulos negros seguidos de cada fila en un solo rectángulo */
+      for (let cc = 0; cc < n; cc++) {
+        if (!filaQ[cc]) continue;
+        let fin = cc; while (fin + 1 < n && filaQ[fin + 1]) fin++;
+        imp.rect(qx + cc * mod, qy + rr * mod, (fin - cc + 1) * mod + 0.01, mod + 0.01, "F");
+        cc = fin;
+      }
+    });
+    imp.setFontSize(11); imp.text(c, x + G.ancho / 2, cy + 2 + G.qr + 5, { align: "center" });
+  }
+  const nombre = `Carteg-QR-${codigoTexto(desde)}-a-${codigoTexto(hasta)}`;
+  imp.save(`${nombre}-IMPRESION.pdf`);
+  await new Promise(ok => setTimeout(ok, 600));
+  corte.save(`${nombre}-CORTE.pdf`);
+}
+
 /* ---------- Importar datos (de Carteg Sistema de la compu, o la lista de locales) ---------- */
 function datosPlanilla() {
   const eg = (id, concepto, monto, categoria) => ({ id, tipo: "egreso", fecha: null, concepto, monto, categoria, vendedorId: null, comisionPct: 0, comisionPagada: false, estado: "aprobada" });
@@ -1035,6 +1116,7 @@ $("vista").addEventListener("click", async e => {
     }
   }
   if (a === "reimprimir") formReimprimir();
+  if (a === "hoja-grafica") formHojaGrafica();
   if (a === "mi-venta") formMiVenta(null);
   if (a === "editar-mi-venta" && mov) formMiVenta(mov);
   if (a === "borrar-mi-venta" && mov && confirm(`¿Borrar la venta “${mov.concepto}”?`)) {
