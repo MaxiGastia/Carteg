@@ -49,7 +49,7 @@
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, doc, getDoc, getDocs, setDoc, deleteDoc, collection, query, where, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, doc, getDoc, getDocs, setDoc, deleteDoc, collection, query, where, serverTimestamp, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* Configuración pública de Firebase (no es secreta: la seguridad está en las reglas de Firestore) */
 const app = initializeApp({
@@ -204,6 +204,9 @@ async function vistaDueno(mensaje) {
         <div id="filaMaps" class="fila" style="margin:-2px 0 12px"><a class="btn sec chico" id="bMaps" href="https://www.google.com/maps" target="_blank" rel="noopener">Buscar en Google Maps</a></div>
         <label><span id="etiValor"></span><input type="text" name="valor" maxlength="500" autocapitalize="none" required><span class="gris" id="ayudaValor"></span></label>
         <p id="lugar" class="gris" hidden></p>
+        <label>Teléfono del local (WhatsApp)<input type="tel" name="telefono" maxlength="30" autocomplete="off" required><span class="gris">Por ejemplo: 351 696-7688. Es para que Carteg pueda escribirle al local; no se muestra en el display.</span></label>
+        <div id="filaMismo" class="fila" style="margin:-6px 0 12px" hidden><button class="btn sec chico" id="bMismo" type="button">Usar el mismo número del WhatsApp</button></div>
+        <label>Nombre de la persona de contacto (opcional)<input type="text" name="contacto" maxlength="80" autocomplete="off"></label>
         <p class="error" id="errActivar" hidden></p>
         <button class="btn ancho" type="submit" id="bActivar">Activar</button>
       </form>
@@ -228,6 +231,7 @@ async function vistaDueno(mensaje) {
     $("etiValor").textContent = TIPOS[f.tipo.value].etiqueta;
     $("ayudaValor").textContent = TIPOS[f.tipo.value].ayuda;
     $("filaMaps").hidden = f.tipo.value !== "Reseñas";
+    $("filaMismo").hidden = f.tipo.value !== "WhatsApp";
     $("bMaps").href = "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(f.cliente.value.trim() || "Córdoba");
   };
   /* Al pegar un link de Maps, muestra qué negocio es para confirmarlo antes de activar */
@@ -287,6 +291,7 @@ async function vistaDueno(mensaje) {
     } catch (e) { /* sin conexión: lo frena la base al guardar */ }
   };
   f.tipo.addEventListener("change", () => { ajustar(); revisarLugar(); });
+  $("bMismo").onclick = () => { f.telefono.value = f.valor.value; };
   f.codigo.addEventListener("input", mostrarExistente);
   ajustar(); mostrarExistente();
   if (codigoUrl && !displays.some(x => x.codigo === codigoUrl)) f.cliente.focus();
@@ -300,6 +305,8 @@ async function vistaDueno(mensaje) {
     if (!codigo) return err("Revisá el código: es el número que está abajo del QR, por ejemplo c014.");
     const cliente = f.cliente.value.trim();
     if (!cliente) return err("Poné el nombre del cliente.");
+    const telefono = normalizarWhatsapp(f.telefono.value);
+    if (telefono.length < 12 || telefono.length > 15) return err("Revisá el teléfono del local: característica y número, por ejemplo 351 696-7688.");
     const b = $("bActivar"); b.disabled = true;
     const valor = f.valor.value.trim();
     let destino, lugar = "";
@@ -316,7 +323,13 @@ async function vistaDueno(mensaje) {
     try {
       const datos = { cliente, tipo: f.tipo.value, valor, destino, lugar, actualizado: serverTimestamp() };
       if (!displays.some(x => x.codigo === codigo)) datos.activadoPor = auth.currentUser.uid;
-      await setDoc(doc(db, "displays", codigo), datos, { merge: true });
+      /* El teléfono va aparte (contactos), porque el display lo puede leer cualquiera */
+      const lote = writeBatch(db);
+      lote.set(doc(db, "displays", codigo), datos, { merge: true });
+      lote.set(doc(db, "contactos", codigo), { codigo, cliente, telefono, contacto: f.contacto.value.trim().slice(0, 80),
+        cargadoPor: auth.currentUser.uid, cargadoPorNombre: String((perfilVend && perfilVend.nombre) || auth.currentUser.email || "").slice(0, 80),
+        actualizado: Date.now() });
+      await lote.commit();
       vistaDueno(`<div class="ok"><b>¡Listo! ${esc(codigo)} ya funciona.</b><br><span class="gris">Lleva a ${lugar ? "las reseñas de " + esc(lugar) : esc(corto(destino))}</span><div class="fila" style="margin-top:8px"><a class="btn chico" href="/r/${esc(codigo)}" target="_blank" rel="noopener">Probar ahora</a></div></div>`);
     } catch (e2) {
       b.disabled = false;
@@ -327,12 +340,23 @@ async function vistaDueno(mensaje) {
   $("vista").querySelectorAll("[data-editar]").forEach(b => b.onclick = () => {
     const d = displays.find(x => x.codigo === b.dataset.editar);
     f.codigo.value = d.codigo; f.cliente.value = d.cliente || ""; f.tipo.value = d.tipo in TIPOS ? d.tipo : "Otro"; f.valor.value = d.valor || d.destino || "";
+    f.telefono.value = ""; f.contacto.value = "";
     ajustar(); mostrarExistente(); window.scrollTo({ top: 0, behavior: "smooth" });
+    getDoc(doc(db, "contactos", d.codigo)).then(s => {
+      if (!s.exists() || f.codigo.value !== d.codigo) return;
+      const c = s.data();
+      if (!f.telefono.value) f.telefono.value = c.telefono ? "+" + c.telefono : "";
+      if (!f.contacto.value) f.contacto.value = c.contacto || "";
+    }).catch(() => {});
   });
   $("vista").querySelectorAll("[data-liberar]").forEach(b => b.onclick = async () => {
     const d = displays.find(x => x.codigo === b.dataset.liberar);
     if (!confirm(`¿Liberar ${d.codigo} de “${d.cliente}”? Ese QR y su chip van a dejar de llevar al cliente en el momento.`)) return;
-    try { await deleteDoc(doc(db, "displays", d.codigo)); vistaDueno(`<div class="ok">${esc(d.codigo)} quedó libre.</div>`); }
+    try {
+      const lote = writeBatch(db);
+      lote.delete(doc(db, "contactos", d.codigo));
+      lote.delete(doc(db, "displays", d.codigo));
+      await lote.commit(); vistaDueno(`<div class="ok">${esc(d.codigo)} quedó libre.</div>`); }
     catch (e3) { alert("No se pudo liberar. Revisá la conexión."); }
   });
 }

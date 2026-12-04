@@ -39,7 +39,7 @@ let db = vacio();
 let escuchas = [];
 
 function vacio() {
-  return { movimientos: [], vendedores: [], seguimiento: {}, locales: [], usuarios: [], postulantes: [], solicitudes: [], config: { ultimoCodigo: 0 }, ranking: null };
+  return { movimientos: [], vendedores: [], seguimiento: {}, locales: [], usuarios: [], postulantes: [], solicitudes: [], contactos: [], config: { ultimoCodigo: 0 }, ranking: null };
 }
 const pref = (k, def) => { try { return localStorage.getItem("carteg-sistema:" + k) || def; } catch (e) { return def; } };
 const guardarPref = (k, v) => { try { localStorage.setItem("carteg-sistema:" + k, v); } catch (e) {} };
@@ -187,6 +187,11 @@ function escucharDueno() {
   /* Pedidos de vendedores para cambiar un display que activó otra persona */
   escuchas.push(onSnapshot(query(collection(fs, "solicitudes"), where("estado", "==", "pendiente")), s => {
     db.solicitudes = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.creado || 0) - (b.creado || 0));
+    if (!faltan.size) repintarSiSePuede();
+  }, () => {}));
+  /* Teléfono de cada local, que cargan al activar el display */
+  escuchas.push(onSnapshot(collection(fs, "contactos"), s => {
+    db.contactos = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.actualizado || 0) - (a.actualizado || 0));
     if (!faltan.size) repintarSiSePuede();
   }, () => {}));
 }
@@ -609,6 +614,8 @@ function marcarEnviado(id) {
 
 /* ---------- Displays (dueño y vendedores) ---------- */
 const codigoTexto = n => "c" + String(n).padStart(3, "0");
+/* "5493516967688" → "+54 9 351 696-7688" (aproximado: la característica puede ser de 2 a 4 cifras) */
+const telLindo = n => { n = String(n || ""); const m = /^549(\d{3})(\d{3})(\d{4})$/.exec(n); return m ? `+54 9 ${m[1]} ${m[2]}-${m[3]}` : "+" + n; };
 function vistaDisplays() {
   const ult = db.config.ultimoCodigo || 0;
   $("vista").innerHTML = `
@@ -623,6 +630,15 @@ function vistaDisplays() {
         ${q.motivo ? `<div class="op"><span>Quiere:</span> ${esc(q.motivo)}</div>` : ""}
         <div class="acts"><button class="btn" data-a="autorizar-sol" type="button">Autorizar</button><button class="btn sec" data-a="rechazar-sol" type="button">No autorizar</button></div>
       </article>`).join("")}</div>
+    </section>` : ""}
+    ${rol === "dueno" ? `<section class="panel"><h2>Teléfonos de los locales (${(db.contactos || []).length})</h2>
+      <div class="sub">Los carga el vendedor al activar cada display. Tocá WhatsApp para escribirle al local.</div>
+      ${(db.contactos || []).length ? `<div class="lista">${db.contactos.map(c => `<article class="panel local">
+        <div class="top"><div><div class="nombre"><code>${esc(c.codigo || c.id)}</code> ${esc(c.cliente || "")}</div>
+          <div class="meta">${[c.contacto ? esc(c.contacto) : "", esc(telLindo(c.telefono)), c.cargadoPorNombre ? "cargó " + esc(c.cargadoPorNombre) : ""].filter(Boolean).join(" · ")}</div></div></div>
+        <div class="acts"><a class="btn" href="https://wa.me/${encodeURIComponent(c.telefono || "")}" target="_blank" rel="noopener">WhatsApp</a>
+          <a class="btn sec" href="tel:+${encodeURIComponent(c.telefono || "")}">Llamar</a></div>
+      </article>`).join("")}</div>` : `<p class="sub">Todavía no hay teléfonos. Se van a ir sumando a medida que activen (o editen) displays.</p>`}
     </section>` : ""}
     <section class="panel"><h2>Cómo se usa</h2>
       <ol class="pasos-lista">
