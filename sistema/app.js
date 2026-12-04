@@ -631,7 +631,8 @@ const PARA = { "Reseñas": "dejarte una reseña en Google", "Instagram": "seguir
 const OTROS = { "Reseñas": "Instagram o WhatsApp", "Instagram": "reseñas de Google o WhatsApp", "WhatsApp": "reseñas de Google o Instagram" };
 function mensajeResumen(c, d, mes) {
   const n = Number(((d && d.mes) || {})[mes] || 0), total = Number((d && d.toques) || 0);
-  const nombre = c.contacto ? " " + c.contacto.trim().split(/\s+/)[0] : "";
+  const pri = String(c.contacto || "").trim().split(/\s+/)[0] || "";
+  const nombre = pri ? " " + pri.charAt(0).toUpperCase() + pri.slice(1) : "";
   const tipo = d && d.tipo;
   return `¡Hola${nombre}! 👋 Te escribo de Carteg.
 
